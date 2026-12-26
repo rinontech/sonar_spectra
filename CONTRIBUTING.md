@@ -29,7 +29,7 @@ Tauriの前提条件の詳細は、[Tauriの公式ドキュメント](https://ta
 ## セットアップ
 
 ```sh
-git clone https://github.com/rinfromniigata/sonar_spectra.git
+git clone https://github.com/rinontech/sonar_spectra.git
 cd sonar_spectra
 bun install
 ```

@@ -278,7 +278,7 @@ T13-2・T13-3の結果を受けて（2026/11/13。v8）、次のとおり決め�
 
 - アプリ名（表示名）：Sonar Spectra（大文字・小文字とスペースはこのとおり。ウィンドウのタイトル、メニュー、配布物、文言の中のアプリ名に使う。タイトル帯のロゴ`SONAR/SPECTRA`は変えない。v9）
 - プロジェクト名：`sonar_spectra`（リポジトリ、パッケージ、実行ファイル、構成ファイルの形式名`sonar_spectra.config`など、利用者に見えない識別子に使う）
-- リポジトリ：https://github.com/rinfromniigata/sonar_spectra （個人用）
+- リポジトリ：https://github.com/rinontech/sonar_spectra （個人用）
 - 識別子：`com.rinontech.sonar-spectra`
 
 ## 11. モックとの差分

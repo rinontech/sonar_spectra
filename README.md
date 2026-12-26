@@ -14,7 +14,7 @@
 
 ## 入手方法
 
-[GitHub Releases](https://github.com/rinfromniigata/sonar_spectra/releases)から、最新のリリースのファイルをダウンロードしてください。
+[GitHub Releases](https://github.com/rinontech/sonar_spectra/releases)から、最新のリリースのファイルをダウンロードしてください。
 
 - **Windows**：インストーラー（名前が`_x64-setup.exe`で終わるファイル）を実行します。0.1.0（表示名`sonar_spectra`）を入れているときは、そのまま新しい版のインストーラーを実行してください。0.1.0は自動で取り除かれ、設定と構成は引き継がれます
 - **macOS**：ディスクイメージ（名前が`_aarch64.dmg`で終わるファイル）を開き、Sonar Spectraを「アプリケーション」フォルダーにドラッグします。初回の開き方と録音の許可は、下の「注意事項」を参照してください

@@ -218,15 +218,18 @@ fn run(shared: &Shared, mut ticker: Ticker, mut output: impl FnMut(Vec<u8>)) {
         output(ticker.tick());
 
         // 待つのは thread::sleep にする（Windows では高分解能のタイマーを使い、約16.7ms を守れる）
-        next += TICK_INTERVAL;
         let now = Instant::now();
+        next = next_deadline(next, now);
         if next > now {
             thread::sleep(next - now);
-        } else {
-            // 遅れが出たら、取り戻そうとせずに今から数え直す
-            next = now;
         }
     }
+}
+
+/// 次に送る時刻。前の予定から一定の間隔で数え、処理にかかった時間でずれないようにする。
+/// 遅れが出たら、取り戻そうとせずに今から数え直す
+fn next_deadline(previous: Instant, now: Instant) -> Instant {
+    (previous + TICK_INTERVAL).max(now)
 }
 
 #[cfg(test)]
@@ -322,14 +325,37 @@ mod tests {
     }
 
     #[test]
-    fn transport_sends_about_sixty_frames_per_second_and_applies_controls() {
+    fn deadlines_keep_sixty_per_second_and_do_not_catch_up() {
+        let start = Instant::now();
+
+        // 処理に5msかかっても、予定は間隔どおりに進む（60回でちょうど約1秒）
+        let mut next = start;
+        for _ in 0..60 {
+            next = next_deadline(next, next + Duration::from_millis(5));
+        }
+        let second = next - start;
+        assert!(second.abs_diff(Duration::from_secs(1)) < Duration::from_millis(1));
+
+        // 間隔を超えて遅れたら、たまった回を続けて送らず、今から数え直す
+        let late = start + TICK_INTERVAL * 3;
+        let next = next_deadline(start, late);
+        assert_eq!(next, late);
+        assert_eq!(next_deadline(next, late), late + TICK_INTERVAL);
+    }
+
+    /// 送る間隔の計算は `deadlines_keep_sixty_per_second_and_do_not_catch_up` で確かめる。
+    /// CI のランナーではスレッドが起きるのが遅れることがあるため、ここでは実時間での回数の下限を求めず、
+    /// 早すぎないこと・順序・操作の反映だけを、届くのを待って確かめる
+    #[test]
+    fn transport_sends_in_order_and_applies_controls() {
+        const LIMIT: Duration = Duration::from_secs(5);
+        const FRAMES: u32 = 30;
+
         let (sink, reader) = frame_ring(RATE as usize);
         sink.reset(RATE);
         push_sine(&sink, 4_800, 0.5);
         let (tx, rx) = mpsc::channel();
-        // 測るのは送る間隔で、解析の速さではない。デバッグビルドのテストを並列に回すと、
-        // 重い解析（スペクトラム・クロマなど）では1回の処理が16.7msを超え、遅れを取り戻さない作りのため
-        // 回数が半分近くに落ちる（CI の macOS のランナーで起きた）。軽いレベルとVUだけを有効にして始める
+        let started = Instant::now();
         let mut transport = FrameTransport::start_with(
             reader,
             Pipeline::default(),
@@ -339,61 +365,49 @@ mod tests {
                 let _ = tx.send((Instant::now(), bytes));
             },
         );
+        let receive = || {
+            let (at, bytes) = rx.recv_timeout(LIMIT).expect("no frame arrived");
+            (at, decode_ok(&bytes))
+        };
 
-        thread::sleep(Duration::from_millis(500));
-        let frames: Vec<_> = rx.try_iter().collect();
-        if let (Some((first, _)), Some((last, _))) = (frames.first(), frames.last()) {
-            let gaps = frames.len().saturating_sub(1).max(1) as f64;
-            eprintln!(
-                "sent {} frames, mean interval {:.2}ms",
-                frames.len(),
-                last.duration_since(*first).as_secs_f64() * 1_000.0 / gaps
-            );
-        }
-        // 約30回のはず。CI の負荷で多少ずれても通るように幅を持たせる
+        // 間隔より早くは送らない（タイマーの誤差として1回分の幅を持たせる）
+        let frames: Vec<_> = (0..FRAMES).map(|_| receive()).collect();
+        let elapsed = frames.last().unwrap().0.duration_since(started);
         assert!(
-            (20..=36).contains(&frames.len()),
-            "sent {} frames in 500ms",
-            frames.len()
+            elapsed >= TICK_INTERVAL * (FRAMES - 2),
+            "sent {FRAMES} frames in {elapsed:?}"
         );
-        let seqs: Vec<u32> = frames
-            .iter()
-            .map(|(_, b)| decode_ok(b).header.seq)
-            .collect();
+        let seqs: Vec<u32> = frames.iter().map(|(_, f)| f.header.seq).collect();
         assert!(seqs.windows(2).all(|p| p[1] == p[0] + 1));
 
-        // セクションの切り替えは次の回から
+        // セクションの切り替えは次の回から（切り替える前に送られた分は読み飛ばす）
         transport.set_active_sections(vec![SectionId::Level.as_u8()]);
-        thread::sleep(Duration::from_millis(100));
-        let _ = rx.try_iter().count();
-        thread::sleep(Duration::from_millis(100));
-        let (_, last) = rx.try_iter().last().unwrap();
-        let ids: Vec<u8> = decode_ok(&last)
-            .sections
-            .iter()
-            .map(|(id, _)| *id)
-            .collect();
-        assert_eq!(ids, [SectionId::Level.as_u8()]);
+        let started = Instant::now();
+        let mut last_seq = loop {
+            let (_, frame) = receive();
+            let ids: Vec<u8> = frame.sections.iter().map(|(id, _)| *id).collect();
+            if ids == [SectionId::Level.as_u8()] {
+                break frame.header.seq;
+            }
+            assert!(started.elapsed() < LIMIT, "sections were not switched");
+        };
 
-        // 一時停止中は送らない
+        // 一時停止中は送らない（止める前に送られた分を読み切ると、途絶える）
         transport.set_paused(true);
-        thread::sleep(Duration::from_millis(50));
-        let _ = rx.try_iter().count();
-        thread::sleep(Duration::from_millis(200));
-        assert_eq!(rx.try_iter().count(), 0);
+        let started = Instant::now();
+        while let Ok((_, bytes)) = rx.recv_timeout(Duration::from_millis(200)) {
+            last_seq = decode_ok(&bytes).header.seq;
+            assert!(started.elapsed() < LIMIT, "frames kept coming while paused");
+        }
 
         // 再開すると、seq は続きから
-        let before = seqs.last().copied().unwrap();
         transport.set_paused(false);
-        thread::sleep(Duration::from_millis(100));
-        let resumed: Vec<_> = rx.try_iter().collect();
-        assert!(!resumed.is_empty());
-        assert!(decode_ok(&resumed[0].1).header.seq > before);
+        assert_eq!(receive().1.header.seq, last_seq + 1);
 
         // 停止は一時停止中でもすぐ終わる
         transport.set_paused(true);
         let started = Instant::now();
         transport.stop();
-        assert!(started.elapsed() < Duration::from_millis(200));
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
